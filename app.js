@@ -1,5 +1,5 @@
 const $ = (s, el = document) => el.querySelector(s);
-const app = $('#app'), dlg = $('#counter');
+const app = $('#app'), dlg = $('#counter'), sheet = $('#sheet');
 const store = {
   get: k => { try { return JSON.parse(localStorage.getItem('d7_' + k)); } catch { return null; } },
   set: (k, v) => { try { localStorage.setItem('d7_' + k, JSON.stringify(v)); } catch {} },
@@ -11,8 +11,8 @@ const TASKS = [
   { id: 'quran', title: 'Read Quran' },
   { id: 'prayers', title: '5 daily prayers' },
   { id: 'salawat', title: 'Salawat upon Muhammad ﷺ', ar: 'اللَّهُمَّ صَلِّ عَلَىٰ مُحَمَّد', max: 10 },
-  { id: 'baqarah', title: 'Last two verses of Al-Baqarah', html: '<span class="soft">At night. <a href="https://quran.com/2/285-286" target="_blank" rel="noopener">Read 2:285–286</a></span>' },
-  { id: 'clean', title: 'No haram videos', html: '<span class="soft">Tick at the end of the day</span>' },
+  { id: 'baqarah', title: 'Last two verses of Al-Baqarah', html: '<span class="sub">At night. <a href="https://quran.com/2/285-286" target="_blank" rel="noopener">Read 2:285–286</a></span>' },
+  { id: 'clean', title: 'No haram videos', html: '<span class="sub">Tick at the end of the day</span>' },
 ];
 const PRAYERS = { F: 'Fajr', D: 'Dhuhr', A: 'Asr', M: 'Maghrib', I: 'Isha' };
 const TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l5 5L19 7"/></svg>';
@@ -20,7 +20,8 @@ const TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 let me = store.get('me');            // { name, token }
 let S = store.get('state');          // last state from the sheet
 let dirty = store.get('dirty') || {}; // entries not saved yet, by date
-let view = 'today', busy = false, failed = false, timer, ver = 0;
+const before = {};                    // counts to restore if a tick was a mistake
+let tab = 'today', view = 'today', busy = false, failed = false, timer, ver = 0;
 
 // ---------- talking to the sheet ----------
 
@@ -40,7 +41,8 @@ function setState(data) {
 function signOut(message) {
   me = S = null; dirty = {};
   ['me', 'state', 'dirty'].forEach(k => localStorage.removeItem('d7_' + k));
-  if (dlg.open) dlg.close();
+  tab = view = 'today'; failed = false;
+  [dlg, sheet].forEach(d => d.open && d.close());
   loginScreen();
   if (message) toast(message);
 }
@@ -49,8 +51,12 @@ async function refresh() {
   if (!me || busy) return;
   if (Object.keys(dirty).length) return flush();
   busy = true;
-  try { setState(await api({ action: 'state', ...me })); failed = false; }
-  catch (e) { if (e.code === 'auth') { busy = false; return signOut(e.message); } failed = true; }
+  const who = me;
+  try {
+    const data = await api({ action: 'state', ...me });
+    if (me !== who) { busy = false; return; }
+    setState(data); failed = false;
+  } catch (e) { if (me !== who) { busy = false; return; } if (e.code === 'auth') { busy = false; return signOut(e.message); } failed = true; }
   busy = false;
   if (Object.keys(dirty).length) queue();
   render();
@@ -64,13 +70,15 @@ async function flush() {
   if (!me || !date) return;
   if (busy) return queue();
   busy = true;
-  const sent = ver;
+  const sent = ver, who = me;
   try {
     const data = await api({ action: 'save', ...me, date, entry: dirty[date] });
+    if (me !== who) { busy = false; return; }
     if (sent === ver) delete dirty[date];
     setState(data);
     failed = false;
   } catch (e) {
+    if (me !== who) { busy = false; return; }
     if (e.code === 'auth') { busy = false; return signOut(e.message); }
     if (e.code === 'closed') { delete dirty[date]; toast(e.message); }
     else failed = true;
@@ -89,11 +97,11 @@ const isDone = (t, e) => t.max ? (e[t.id] || 0) >= t.max : t.id === 'prayers' ? 
 const total = e => TASKS.filter(t => isDone(t, e)).length;
 
 function change(patch) {
-  const before = total(entry());
+  const had = total(entry());
   dirty[dateOf()] = { ...entry(), ...patch };
   ver++;
   store.set('dirty', dirty);
-  if (before < 7 && total(entry()) === 7) toast('All seven done. May Allah accept it.');
+  if (had < 7 && total(entry()) === 7) toast('All seven done. May Allah accept it.');
   render();
   queue();
 }
@@ -102,117 +110,163 @@ function change(patch) {
 
 const fmt = (d, o) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { timeZone: 'UTC', ...o });
 const shift = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const svg = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  today: svg('<rect x="4" y="4" width="16" height="16" rx="5"/><path d="M8.5 12.5l2.5 2.5 4.5-5.5"/>'),
+  friends: svg('<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c.6-3.4 3.2-5 6.500-5s5.900 1.600 6.500 5M16 5.200a3.500 3.500 0 010 6.600M18 14.900c1.900.700 3.100 2.200 3.500 4.600"/>'),
+  sadaqah: svg('<path d="M12 20s-7.500-4.500-7.500-10A4.200 4.200 0 0112 7.300 4.200 4.200 0 0119.500 10c0 5.500-7.500 10-7.500 10z"/>'),
+  user: svg('<circle cx="12" cy="8" r="4"/><path d="M4.500 20c.8-4 3.700-6 7.500-6s6.700 2 7.500 6"/>'),
+};
+
+// a ring of seven segments, one per task
+function ring(n, size) {
+  const r = 42, seg = 2 * Math.PI * r / 7, gap = 11;
+  return `<span class="ring ${n === 7 ? 'full' : ''}" style="--s:${size}px"><svg viewBox="0 0 100 100" aria-hidden="true">${[...Array(7)].map((_, i) =>
+    `<circle cx="50" cy="50" r="${r}" class="${i < n ? 'on' : ''}" stroke-dasharray="${seg - gap} 999" transform="rotate(${-90 + i * 360 / 7 + 7.5} 50 50)"/>`).join('')}</svg><b>${n}</b></span>`;
+}
 
 function taskRow(t, e) {
-  const done = isDone(t, e);
-  const text = `<b>${t.title}</b>${t.ar ? `<span class="ar" lang="ar" dir="rtl" style="text-align:left">${t.ar}</span>` : ''}${t.html || ''}`;
-  return `<li><div class="task">
-    <div class="what">${text}</div>
-    ${t.max ? `<button class="num" data-count="${t.id}" aria-label="Count ${t.title}, ${e[t.id] || 0} of ${t.max}">${e[t.id] || 0} / ${t.max}</button>` : ''}
+  const done = isDone(t, e), n = e[t.id] || 0;
+  return `<li class="${done ? 'done' : ''}"><div class="task" data-row="${t.id}">
+    <div class="what"><b>${t.title}</b>${t.ar ? `<span class="ar" lang="ar">${t.ar}</span>` : ''}${t.html || ''}</div>
+    ${t.max ? `<button class="num" data-count="${t.id}" aria-label="Count ${t.title}, ${n} of ${t.max}">${done ? t.max : `${n}/${t.max}`}</button>` : ''}
     <button class="check" role="checkbox" aria-checked="${done}" aria-label="${t.title}" data-check="${t.id}"><span>${TICK}</span></button>
-  </div>${t.id === 'prayers' ? `<div class="prayers">${Object.entries(PRAYERS).map(([k, n]) =>
-    `<button data-prayer="${k}" aria-pressed="${(e.prayers || '').includes(k)}">${n}</button>`).join('')}</div>` : ''}</li>`;
+  </div>${t.max && n && !done ? `<div class="mini"><i style="width:${n / t.max * 100}%"></i></div>` : ''}
+  ${t.id === 'prayers' ? `<div class="prayers">${Object.entries(PRAYERS).map(([k, p]) =>
+    `<button data-prayer="${k}" aria-pressed="${(e.prayers || '').includes(k)}">${p}</button>`).join('')}</div>` : ''}</li>`;
 }
 
-function personRow(p) {
-  const cells = [];
-  for (let i = 13; i >= 0; i--) {
-    const d = shift(S.today, -i), counts = d >= S.start, n = p.days[d];
-    const cls = n === 7 ? 'full' : counts && d <= S.lastClosed ? 'miss' : '';
-    const label = `${fmt(d, { day: 'numeric', month: 'short' })}: ${n ?? 0} of 7`;
-    cells.push(`<span class="${cls}${i ? '' : ' now'}" role="img" aria-label="${label}" title="${label}">${n ?? (cls ? 0 : '')}</span>`);
-  }
-  return `<div class="person"><div class="row"><b>${p.name}</b><span class="soft">${p.days[S.today] || 0} of 7 today${p.streak ? `, ${p.streak}-day streak` : ''}</span></div>
-    <div class="cells">${cells.join('')}</div></div>`;
+function todayPage() {
+  const e = entry(), n = total(e), date = dateOf(), unsaved = Object.keys(dirty).length;
+  const status = failed ? (unsaved ? 'Not saved yet, retrying' : 'Offline') : unsaved ? 'Saving…' : 'Saved';
+  const sub = date < S.start ? `Practice day. We start ${fmt(S.start, { day: 'numeric', month: 'long' })}.`
+    : view === 'yesterday' ? 'Open until 12 noon today.'
+    : n === 7 ? 'May Allah accept it.' : `${7 - n} to go`;
+  return `<header class="top">
+    <div class="bar-top"><span>${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+      <button class="icon" data-act="account" aria-label="${me.name}, account">${ICON.user}</button></div>
+    <div class="hero">${ring(n, 104)}<div><h1>${n === 7 ? 'All seven done' : `Salam, ${me.name}`}</h1><p>${sub}</p>
+      <p class="saved ${failed ? 'bad' : ''}" role="status">${status}</p></div></div>
+    ${S.yesterdayOpen ? `<div class="seg"><button data-view="yesterday" aria-pressed="${view === 'yesterday'}">Yesterday</button><button data-view="today" aria-pressed="${view === 'today'}">Today</button></div>` : ''}
+  </header>
+  <ul class="tasks">${TASKS.map(t => taskRow(t, e)).join('')}</ul>`;
 }
+
+function friendsPage() {
+  const from = shift(S.today, -13);
+  const week = [...Array(7)].map((_, i) => `<span>${fmt(shift(from, i), { weekday: 'narrow' })}</span>`).join('');
+  return `<header class="top small"><h1>Friends</h1><p>Last 14 days</p></header>
+  <div class="page">${S.people.map(p => {
+    const cells = [...Array(14)].map((_, i) => {
+      const d = shift(from, i), n = p.days[d];
+      const cls = d < S.start ? 'pre' : n === 7 ? 'full' : d >= S.start && d <= S.lastClosed ? 'miss' : '';
+      const label = `${fmt(d, { day: 'numeric', month: 'short' })}, ${d < S.start ? 'before the challenge' : `${n || 0} of 7`}`;
+      return `<span class="${cls}${d === S.today ? ' now' : ''}" role="img" aria-label="${label}">${+d.slice(8)}</span>`;
+    }).join('');
+    return `<section class="card"><div class="person">${ring(p.days[S.today] || 0, 56)}<div><h2>${p.name}</h2>
+      <p class="soft">${p.streak ? `${p.streak}-day streak` : 'No streak yet'}</p></div></div>
+      <div class="cal"><div class="wk" aria-hidden="true">${week}</div>${cells}</div></section>`;
+  }).join('')}
+  <p class="legend soft"><i class="full"></i>All 7 <i class="miss"></i>Missed <i class="now"></i>Today</p></div>`;
+}
+
+function sadaqahPage() {
+  const mine = S.people.find(p => p.name === me.name);
+  const given = S.people.reduce((a, p) => a + p.paid, 0);
+  return `<header class="top small"><h1>Sadaqah</h1><p>₹${S.fine} for any day that isn't 7 of 7</p></header>
+  <div class="page">
+    <section class="card mine"><p class="soft">You have due</p><p class="money ${mine.owed ? 'owes' : ''}">₹${mine.owed}</p>
+      ${mine.owed ? `<button class="btn" data-act="pay">I gave ₹${S.fine}</button>` : '<p>Nothing to give right now.</p>'}
+      ${mine.paid ? `<button class="plain" data-act="undo">Undo my last ₹${S.fine}</button>` : ''}</section>
+    <section class="card list">${S.people.map(p => `<div class="due"><div><h2>${p.name}</h2>
+      <p class="soft">${p.missed} missed ${p.missed === 1 ? 'day' : 'days'}, ₹${p.paid} given</p></div>
+      <strong class="${p.owed ? 'owes' : ''}">${p.owed ? `₹${p.owed} due` : 'Clear'}</strong></div>`).join('')}
+      <div class="due"><h2>Given together</h2><strong>₹${given}</strong></div></section></div>`;
+}
+
+const PAGES = { today: todayPage, friends: friendsPage, sadaqah: sadaqahPage };
 
 function render() {
   if (!me) return;
-  if (!S) { app.innerHTML = `<p class="loading">${failed ? 'Could not reach the sheet. Check your internet.<br><button class="plain" data-act="retry">Try again</button>' : 'Loading…'}</p>`; return; }
-  const e = entry(), n = total(e), mine = S.people.find(p => p.name === me.name);
+  if (!S) { app.innerHTML = failed ? message('Could not reach the sheet. Check your internet.', 'retry') : splash(); return; }
   const focus = document.activeElement?.dataset;
   const key = focus && Object.keys(focus)[0], val = key && focus[key];
-  const unsaved = Object.keys(dirty).length;
-  const pot = S.people.reduce((a, p) => a + p.paid, 0);
-
-  app.innerHTML = `
-  <header class="top">
-    <div class="row"><span>${me.name}</span><button class="link" data-act="out">Switch person</button></div>
-    <h1>${n === 7 ? 'All seven done' : `${n} of 7 done`}</h1>
-    <p>${fmt(dateOf(), { weekday: 'long', day: 'numeric', month: 'long' })}${dateOf() < S.start ? `. Practice day: the challenge starts ${fmt(S.start, { day: 'numeric', month: 'long' })}.` : ''}</p>
-    <div class="seven" aria-hidden="true">${TASKS.map(t => `<i class="${isDone(t, e) ? 'on' : ''}"></i>`).join('')}</div>
-  </header>
-  <div class="tabs" ${S.yesterdayOpen ? '' : 'hidden style="display:none"'}>
-    <button data-view="yesterday" aria-pressed="${view === 'yesterday'}">Yesterday</button>
-    <button data-view="today" aria-pressed="${view === 'today'}">Today</button>
-  </div>
-  ${view === 'yesterday' ? '<p class="soft" style="margin:0 4px 12px">You can finish filling this in until 12 noon.</p>' : ''}
-  <ul class="tasks" ${S.yesterdayOpen ? '' : 'style="margin-top:18px"'}>${TASKS.map(t => taskRow(t, e)).join('')}</ul>
-  <p class="soft saved ${failed ? 'bad' : ''}" role="status">${failed ? (unsaved ? 'Not saved yet. Trying again soon.' : 'Offline. Showing the last saved data.') : unsaved ? 'Saving…' : 'Saved'}</p>
-
-  <section><h2>The three of us</h2>
-    <div class="card">${S.people.map(personRow).join('')}</div>
-    <p class="soft note">Last 14 days, today outlined. Blue is all 7, red is a missed day.</p>
-  </section>
-
-  <section><h2>Sadaqah</h2>
-    <div class="card">${S.people.map(p => `<div class="due"><div class="row"><div><b>${p.name}</b><div class="soft">${p.missed} missed ${p.missed === 1 ? 'day' : 'days'}, ₹${p.paid} given</div></div>
-      <strong class="${p.owed ? 'owes' : ''}">${p.owed ? `₹${p.owed} due` : 'Nothing due'}</strong></div></div>`).join('')}
-      ${mine.owed ? `<div class="pay"><button class="btn" data-act="pay">I gave ₹${S.fine}</button></div>` : ''}
-    </div>
-    <p class="soft note">₹${S.fine} for each day that isn't 7 of 7, however many tasks were missed. ₹${pot} given together so far.</p>
-    ${mine.paid ? '<button class="plain" data-act="undo">Undo my last ₹' + S.fine + '</button>' : ''}
-  </section>`;
+  const owed = S.people.find(p => p.name === me.name).owed;
+  app.innerHTML = PAGES[tab]() + `<nav class="nav">${[['today', 'Today'], ['friends', 'Friends'], ['sadaqah', 'Sadaqah']].map(([id, name]) =>
+    `<button data-tab="${id}" ${tab === id ? 'aria-current="page"' : ''}><span>${ICON[id]}${id === 'sadaqah' && owed ? '<em></em>' : ''}</span>${name}</button>`).join('')}</nav>`;
   if (key) app.querySelector(`[data-${key}="${val}"]`)?.focus({ preventScroll: true });
 }
 
+const splash = () => '<div class="blue center"><img src="icon.svg" alt="" width="88" height="88"><p>Loading…</p></div>';
+const message = (text, act) => `<div class="blue center"><img src="icon.svg" alt="" width="88" height="88"><p>${text}</p><button class="btn light" data-act="${act}">Try again</button></div>`;
+
 async function loginScreen() {
-  app.innerHTML = '<p class="loading">Loading…</p>';
+  app.innerHTML = splash();
   try {
     const { names } = await api({ action: 'who' });
-    app.innerHTML = `<div class="login"><h1>Daily Seven</h1><p>Seven things a day. Miss any, give ₹20 sadaqah.</p>
+    app.innerHTML = `<div class="blue login"><img src="icon.svg" alt="" width="72" height="72"><h1>Daily Seven</h1>
+      <p>Seven things a day. Miss any, give ₹20 sadaqah.</p>
       <div class="names">${names.map(p => `<button>${p.name}</button>`).join('')}</div></div>`;
     app.querySelectorAll('.names button').forEach((b, i) => { b.onclick = () => pinScreen(names[i]); });
-  } catch {
-    app.innerHTML = '<p class="loading">Could not reach the sheet. Check your internet.<br><button class="plain" data-act="relogin">Try again</button></p>';
-  }
+  } catch { app.innerHTML = message('Could not reach the sheet. Check your internet.', 'relogin'); }
 }
 
 function pinScreen(p) {
-  app.innerHTML = `<form class="login"><h1>Salam, ${p.name}</h1>
+  app.innerHTML = `<form class="blue login"><h1>Salam, ${p.name}</h1>
     <p>${p.hasPin ? 'Enter your PIN.' : 'First time here. Choose a PIN so only you can fill in your days.'}</p>
     <label for="pin">${p.hasPin ? 'PIN' : 'New PIN (4 to 8 digits)'}</label>
     <input id="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="${p.hasPin ? 'current' : 'new'}-password" required>
     <p class="err" role="alert"></p>
-    <button class="btn">${p.hasPin ? 'Open' : 'Set PIN and start'}</button>
+    <button class="btn light">${p.hasPin ? 'Open' : 'Set PIN and start'}</button>
     <button type="button" class="plain" data-act="relogin">Not ${p.name}?</button></form>`;
-  const form = $('form'), btn = $('.btn');
+  const form = $('form'), btn = $('.btn'), label = btn.textContent;
   $('#pin').focus();
   form.onsubmit = async ev => {
     ev.preventDefault();
-    btn.disabled = true;
+    btn.disabled = true; btn.textContent = 'Opening…';
     $('.err').textContent = '';
     try {
       const { token, ...data } = await api({ action: 'login', name: p.name, pin: $('#pin').value });
       me = { name: p.name, token }; store.set('me', me);
-      view = 'today'; failed = false;
+      failed = false;
       setState(data); render(); scrollTo(0, 0);
     } catch (e) {
       $('.err').textContent = e.code ? e.message : 'Could not reach the sheet. Check your internet.';
-      btn.disabled = false;
+      btn.disabled = false; btn.textContent = label;
     }
   };
 }
+
+let installer;
+addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); installer = ev; });
+
+function openAccount() {
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  sheet.innerHTML = `<div class="grab"></div><h2>${me.name}</h2>
+    ${installed ? '' : installer ? '<button class="btn" data-s="install">Add to home screen</button>'
+      : '<p class="soft">To use this like an app, open your browser\'s Share or ⋮ menu and choose "Add to Home Screen".</p>'}
+    <button class="btn quiet" data-s="out">Switch person</button><button class="btn quiet" data-s="close">Close</button>`;
+  sheet.showModal();
+}
+sheet.onclick = async ev => {
+  const s = ev.target === sheet ? 'close' : ev.target.closest('[data-s]')?.dataset.s;
+  if (!s) return;
+  sheet.close();
+  if (s === 'install') { installer.prompt(); installer = null; }
+  if (s === 'out') {
+    if (Object.keys(dirty).length) { flush(); toast('Still saving. Try again in a moment.'); } else signOut();
+  }
+};
 
 function openCounter(id) {
   const t = TASKS.find(x => x.id === id);
   const draw = () => {
     const n = entry()[id] || 0;
     $('.big', dlg).textContent = n;
-    $('.of', dlg).textContent = n >= t.max ? 'Complete' : `of ${t.max}. Tap anywhere here`;
+    $('.of', dlg).textContent = n >= t.max ? 'Complete' : `of ${t.max}. Tap anywhere`;
     $('.bar i', dlg).style.width = (n / t.max * 100) + '%';
   };
-  dlg.innerHTML = `<div class="count"><div class="row"><button data-c="close">Close</button><button data-c="minus">Take one back</button></div>
+  dlg.innerHTML = `<div class="count"><div class="bar-top"><button data-c="minus">Take one back</button><button data-c="close">Done</button></div>
     <button class="tap" data-c="tap"><span id="c-title">${t.title}</span><span class="ar" lang="ar">${t.ar}</span><span class="big"></span><span class="of"></span></button>
     <div class="bar"><i></i></div></div>`;
   dlg.onclick = ev => {
@@ -230,13 +284,23 @@ function openCounter(id) {
   $('.tap', dlg).focus();
 }
 
+function toggle(id) {
+  const t = TASKS.find(x => x.id === id), e = entry(), done = isDone(t, e), key = dateOf() + id;
+  navigator.vibrate?.(12);
+  if (t.max || id === 'prayers') {
+    if (!done) before[key] = e[id];
+    change({ [id]: done ? before[key] || (t.max ? 0 : '') : t.max || 'FDAMI' });
+  } else change({ [id]: !done });
+}
+
 async function pay(undo) {
   if (busy) return toast('Still saving. Try again in a moment.');
   busy = true;
+  const who = me;
   app.querySelectorAll('[data-act=pay],[data-act=undo]').forEach(b => { b.disabled = true; });
   try {
-    setState(await api({ action: 'pay', ...me, undo }));
-    toast(undo ? 'Undone.' : 'Recorded. May Allah accept it.');
+    const data = await api({ action: 'pay', ...me, undo });
+    if (me === who) { setState(data); toast(undo ? 'Undone.' : 'Recorded. May Allah accept it.'); }
   } catch (e) { toast(e.code ? e.message : 'Could not save that. Check your internet.'); }
   busy = false;
   render();
@@ -250,28 +314,29 @@ function toast(text) {
 }
 
 app.addEventListener('click', ev => {
-  const b = ev.target.closest('button');
+  if (ev.target.closest('a')) return;
+  const b = ev.target.closest('button, [data-row]');
   if (!b) return;
   const d = b.dataset;
+  if (d.tab) { tab = d.tab; render(); scrollTo(0, 0); }
   if (d.view) { view = d.view; render(); }
   if (d.count) openCounter(d.count);
   if (d.prayer) {
     const has = entry().prayers || '';
     change({ prayers: has.includes(d.prayer) ? has.replace(d.prayer, '') : has + d.prayer });
   }
-  if (d.check) {
-    const t = TASKS.find(x => x.id === d.check), done = isDone(t, entry());
-    change({ [t.id]: t.max ? (done ? 0 : t.max) : t.id === 'prayers' ? (done ? '' : 'FDAMI') : !done });
-  }
+  if (d.check) toggle(d.check);
+  if (d.row) TASKS.find(t => t.id === d.row).max ? openCounter(d.row) : d.row !== 'prayers' && toggle(d.row);
+  if (d.act === 'account') openAccount();
   if (d.act === 'pay') pay(false);
   if (d.act === 'undo') pay(true);
-  if (d.act === 'retry') refresh();
+  if (d.act === 'retry') { failed = false; render(); refresh(); }
   if (d.act === 'relogin') loginScreen();
-  if (d.act === 'out') Object.keys(dirty).length ? (flush(), toast('Saving first. Try again in a moment.')) : signOut();
 });
 
 document.addEventListener('visibilitychange', () => { document.hidden ? flush() : refresh(); });
 addEventListener('online', refresh);
 setInterval(() => { if (!document.hidden && !dlg.open) refresh(); }, 60000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 if (me) { render(); refresh(); } else loginScreen();
