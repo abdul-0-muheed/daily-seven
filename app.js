@@ -5,22 +5,16 @@ const store = {
   set: (k, v) => { try { localStorage.setItem('d7_' + k, JSON.stringify(v)); } catch {} },
 };
 
-const TASKS = [
-  { id: 'istighfar', title: 'Astaghfirullah', ar: 'أَسْتَغْفِرُ اللّٰه', max: 200 },
-  { id: 'tasbih', title: 'SubhanAllahi wa bihamdihi', ar: 'سُبْحَانَ اللّٰهِ وَبِحَمْدِهِ', max: 100 },
-  { id: 'quran', title: 'Read Quran' },
-  { id: 'prayers', title: '5 daily prayers' },
-  { id: 'salawat', title: 'Salawat upon Muhammad ﷺ', ar: 'اللَّهُمَّ صَلِّ عَلَىٰ مُحَمَّد', max: 10 },
-  { id: 'baqarah', title: 'Last two verses of Al-Baqarah', html: '<span class="sub">At night. <a href="https://quran.com/2/285-286" target="_blank" rel="noopener">Read 2:285–286</a></span>' },
-  { id: 'clean', title: 'No haram videos', html: '<span class="sub">Tick at the end of the day</span>' },
-];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const PRAYERS = { F: 'Fajr', D: 'Dhuhr', A: 'Asr', M: 'Maghrib', I: 'Isha' };
 const TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l5 5L19 7"/></svg>';
 
 let me = store.get('me');            // { name, token }
 let S = store.get('state');          // last state from the sheet
+if (!S?.tasks) S = null;              // saved by an older version of the app
 let dirty = store.get('dirty') || {}; // entries not saved yet, by date
 const before = {};                    // counts to restore if a tick was a mistake
+let A = null;                         // the admin screen, while it is open
 let tab = 'today', view = 'today', busy = false, failed = false, timer, ver = 0;
 
 // ---------- talking to the sheet ----------
@@ -39,7 +33,7 @@ function setState(data) {
 }
 
 function signOut(message) {
-  me = S = null; dirty = {};
+  me = S = A = null; dirty = {};
   ['me', 'state', 'dirty'].forEach(k => localStorage.removeItem('d7_' + k));
   tab = view = 'today'; failed = false;
   [dlg, sheet].forEach(d => d.open && d.close());
@@ -93,15 +87,17 @@ async function flush() {
 
 const dateOf = () => S[view];
 const entry = () => dirty[dateOf()] || S.mine[dateOf()] || {};
-const isDone = (t, e) => t.max ? (e[t.id] || 0) >= t.max : t.id === 'prayers' ? (e.prayers || '').length === 5 : !!e[t.id];
-const total = e => TASKS.filter(t => isDone(t, e)).length;
+const list = () => S.tasks[dateOf()];
+const task = id => list().find(t => t.id === id);
+const isDone = (t, e) => t.type === 'count' ? (e[t.id] || 0) >= t.target : t.type === 'prayers' ? (e[t.id] || '').length === 5 : !!e[t.id];
+const total = e => list().filter(t => isDone(t, e)).length;
 
 function change(patch) {
   const had = total(entry());
   dirty[dateOf()] = { ...entry(), ...patch };
   ver++;
   store.set('dirty', dirty);
-  if (had < 7 && total(entry()) === 7) toast('All seven done. May Allah accept it.');
+  if (had < list().length && total(entry()) === list().length) toast('All done. May Allah accept it.');
   render();
   queue();
 }
@@ -118,62 +114,64 @@ const ICON = {
   user: svg('<circle cx="12" cy="8" r="4"/><path d="M4.500 20c.8-4 3.700-6 7.500-6s6.700 2 7.500 6"/>'),
 };
 
-// a ring of seven segments, one per task
-function ring(n, size) {
-  const r = 42, seg = 2 * Math.PI * r / 7, gap = 11;
-  return `<span class="ring ${n === 7 ? 'full' : ''}" style="--s:${size}px"><svg viewBox="0 0 100 100" aria-hidden="true">${[...Array(7)].map((_, i) =>
-    `<circle cx="50" cy="50" r="${r}" class="${i < n ? 'on' : ''}" stroke-dasharray="${seg - gap} 999" transform="rotate(${-90 + i * 360 / 7 + 7.5} 50 50)"/>`).join('')}</svg><b>${n}</b></span>`;
+// a ring with one segment per task
+function ring(n, of, size) {
+  const r = 42, seg = 2 * Math.PI * r / of, dash = Math.max(seg - 11, 1), turn = 360 / of;
+  return `<span class="ring ${n === of ? 'full' : ''}" style="--s:${size}px"><svg viewBox="0 0 100 100" aria-hidden="true">${[...Array(of)].map((_, i) =>
+    `<circle cx="50" cy="50" r="${r}" class="${i < n ? 'on' : ''}" stroke-dasharray="${dash} 999" transform="rotate(${-90 + i * turn + 7.5} 50 50)"/>`).join('')}</svg><b>${n}</b></span>`;
 }
 
 function taskRow(t, e) {
   const done = isDone(t, e), n = e[t.id] || 0;
   return `<li class="${done ? 'done' : ''}"><div class="task" data-row="${t.id}">
-    <div class="what"><b>${t.title}</b>${t.ar ? `<span class="ar" lang="ar">${t.ar}</span>` : ''}${t.html || ''}</div>
-    ${t.max ? `<button class="num" data-count="${t.id}" aria-label="Count ${t.title}, ${n} of ${t.max}">${done ? t.max : `${n}/${t.max}`}</button>` : ''}
-    <button class="check" role="checkbox" aria-checked="${done}" aria-label="${t.title}" data-check="${t.id}"><span>${TICK}</span></button>
-  </div>${t.max && n && !done ? `<div class="mini"><i style="width:${n / t.max * 100}%"></i></div>` : ''}
-  ${t.id === 'prayers' ? `<div class="prayers">${Object.entries(PRAYERS).map(([k, p]) =>
+    <div class="what"><b>${esc(t.title)}</b>${t.ar ? `<span class="ar" lang="ar">${esc(t.ar)}</span>` : ''}${
+      t.note || t.link ? `<span class="sub">${esc(t.note)} ${t.link ? `<a href="${esc(t.link)}" target="_blank" rel="noopener">Open link</a>` : ''}</span>` : ''}</div>
+    ${t.type === 'count' ? `<button class="num" data-count="${t.id}" aria-label="Count ${esc(t.title)}, ${n} of ${t.target}">${done ? t.target : `${n}/${t.target}`}</button>` : ''}
+    <button class="check" role="checkbox" aria-checked="${done}" aria-label="${esc(t.title)}" data-check="${t.id}"><span>${TICK}</span></button>
+  </div>${t.type === 'count' && n && !done ? `<div class="mini"><i style="width:${n / t.target * 100}%"></i></div>` : ''}
+  ${t.type === 'prayers' ? `<div class="prayers">${Object.entries(PRAYERS).map(([k, p]) =>
     `<button data-prayer="${k}" aria-pressed="${(e.prayers || '').includes(k)}">${p}</button>`).join('')}</div>` : ''}</li>`;
 }
 
 function todayPage() {
-  const e = entry(), n = total(e), date = dateOf(), unsaved = Object.keys(dirty).length;
+  const e = entry(), n = total(e), of = list().length, date = dateOf(), unsaved = Object.keys(dirty).length;
   const status = failed ? (unsaved ? 'Not saved yet, retrying' : 'Offline') : unsaved ? 'Saving…' : 'Saved';
   const sub = date < S.start ? `Practice day. We start ${fmt(S.start, { day: 'numeric', month: 'long' })}.`
     : view === 'yesterday' ? 'Open until 12 noon today.'
-    : n === 7 ? 'May Allah accept it.' : `${7 - n} to go`;
+    : n === of ? 'May Allah accept it.' : `${of - n} to go`;
   return `<header class="top">
     <div class="bar-top"><span>${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}</span>
       <button class="icon" data-act="account" aria-label="${me.name}, account">${ICON.user}</button></div>
-    <div class="hero">${ring(n, 104)}<div><h1>${n === 7 ? 'All seven done' : `Salam, ${me.name}`}</h1><p>${sub}</p>
+    <div class="hero">${ring(n, of, 104)}<div><h1>${n === of ? 'All done' : `Salam, ${me.name}`}</h1><p>${sub}</p>
       <p class="saved ${failed ? 'bad' : ''}" role="status">${status}</p></div></div>
     ${S.yesterdayOpen ? `<div class="seg"><button data-view="yesterday" aria-pressed="${view === 'yesterday'}">Yesterday</button><button data-view="today" aria-pressed="${view === 'today'}">Today</button></div>` : ''}
   </header>
-  <ul class="tasks">${TASKS.map(t => taskRow(t, e)).join('')}</ul>`;
+  ${S.nextFrom ? `<p class="soft notice">The task list changes on ${fmt(S.nextFrom, { day: 'numeric', month: 'long' })}.</p>` : ''}
+  <ul class="tasks">${list().map(t => taskRow(t, e)).join('')}</ul>`;
 }
 
 function friendsPage() {
-  const from = shift(S.today, -13);
+  const from = shift(S.today, -13), of = S.tasks[S.today].length;
   const week = [...Array(7)].map((_, i) => `<span>${fmt(shift(from, i), { weekday: 'narrow' })}</span>`).join('');
   return `<header class="top small"><h1>Friends</h1><p>Last 14 days</p></header>
   <div class="page">${S.people.map(p => {
     const cells = [...Array(14)].map((_, i) => {
       const d = shift(from, i), n = p.days[d];
-      const cls = d < S.start ? 'pre' : n === 7 ? 'full' : d >= S.start && d <= S.lastClosed ? 'miss' : '';
-      const label = `${fmt(d, { day: 'numeric', month: 'short' })}, ${d < S.start ? 'before the challenge' : `${n || 0} of 7`}`;
+      const cls = d < S.start ? 'pre' : p.full[d] ? 'full' : d >= S.start && d <= S.lastClosed ? 'miss' : '';
+      const label = `${fmt(d, { day: 'numeric', month: 'short' })}, ${d < S.start ? 'before the challenge' : p.full[d] ? 'all done' : `${n || 0} done`}`;
       return `<span class="${cls}${d === S.today ? ' now' : ''}" role="img" aria-label="${label}">${+d.slice(8)}</span>`;
     }).join('');
-    return `<section class="card"><div class="person">${ring(p.days[S.today] || 0, 56)}<div><h2>${p.name}</h2>
+    return `<section class="card"><div class="person">${ring(p.days[S.today] || 0, of, 56)}<div><h2>${p.name}</h2>
       <p class="soft">${p.streak ? `${p.streak}-day streak` : 'No streak yet'}</p></div></div>
       <div class="cal"><div class="wk" aria-hidden="true">${week}</div>${cells}</div></section>`;
   }).join('')}
-  <p class="legend soft"><i class="full"></i>All 7 <i class="miss"></i>Missed <i class="now"></i>Today</p></div>`;
+  <p class="legend soft"><i class="full"></i>All done <i class="miss"></i>Missed <i class="now"></i>Today</p></div>`;
 }
 
 function sadaqahPage() {
   const mine = S.people.find(p => p.name === me.name);
   const given = S.people.reduce((a, p) => a + p.paid, 0);
-  return `<header class="top small"><h1>Sadaqah</h1><p>₹${S.fine} for any day that isn't 7 of 7</p></header>
+  return `<header class="top small"><h1>Sadaqah</h1><p>₹${S.fine} for any day with a missed task</p></header>
   <div class="page">
     <section class="card mine"><p class="soft">You have due</p><p class="money ${mine.owed ? 'owes' : ''}">₹${mine.owed}</p>
       ${mine.owed ? `<button class="btn" data-act="pay">I gave ₹${S.fine}</button>` : '<p>Nothing to give right now.</p>'}
@@ -187,7 +185,7 @@ function sadaqahPage() {
 const PAGES = { today: todayPage, friends: friendsPage, sadaqah: sadaqahPage };
 
 function render() {
-  if (!me) return;
+  if (!me || A) return;
   if (!S) { app.innerHTML = failed ? message('Could not reach the sheet. Check your internet.', 'retry') : splash(); return; }
   const focus = document.activeElement?.dataset;
   const key = focus && Object.keys(focus)[0], val = key && focus[key];
@@ -205,8 +203,9 @@ async function loginScreen() {
   try {
     const { names } = await api({ action: 'who' });
     app.innerHTML = `<div class="blue login"><img src="icon.svg" alt="" width="72" height="72"><h1>Daily Seven</h1>
-      <p>Seven things a day. Miss any, give ₹20 sadaqah.</p>
-      <div class="names">${names.map(p => `<button>${p.name}</button>`).join('')}</div></div>`;
+      <p>Finish every task, every day. Miss any, give ₹20 sadaqah.</p>
+      <div class="names">${names.map(p => `<button>${p.name}</button>`).join('')}</div>
+      <button class="plain" data-act="admin">Admin</button></div>`;
     app.querySelectorAll('.names button').forEach((b, i) => { b.onclick = () => pinScreen(names[i]); });
   } catch { app.innerHTML = message('Could not reach the sheet. Check your internet.', 'relogin'); }
 }
@@ -245,13 +244,18 @@ function openAccount() {
   sheet.innerHTML = `<div class="grab"></div><h2>${me.name}</h2>
     ${installed ? '' : installer ? '<button class="btn" data-s="install">Add to home screen</button>'
       : '<p class="soft">To use this like an app, open your browser\'s Share or ⋮ menu and choose "Add to Home Screen".</p>'}
+    <button class="btn quiet" data-s="admin">Admin: change tasks</button>
     <button class="btn quiet" data-s="out">Switch person</button><button class="btn quiet" data-s="close">Close</button>`;
   sheet.showModal();
 }
 sheet.onclick = async ev => {
-  const s = ev.target === sheet ? 'close' : ev.target.closest('[data-s]')?.dataset.s;
+  const above = ev.target === sheet && ev.clientY < sheet.getBoundingClientRect().top;
+  const s = above ? 'close' : ev.target.closest('[data-s]')?.dataset.s;
   if (!s) return;
   sheet.close();
+  if (s === 'admin') adminLogin();
+  if (s === 'discard') closeAdmin();
+  if (s === 'remove') { A.tasks.splice(A.editing, 1); A.changed = true; adminScreen(); }
   if (s === 'install') { installer.prompt(); installer = null; }
   if (s === 'out') {
     if (Object.keys(dirty).length) { flush(); toast('Still saving. Try again in a moment.'); } else signOut();
@@ -259,12 +263,12 @@ sheet.onclick = async ev => {
 };
 
 function openCounter(id) {
-  const t = TASKS.find(x => x.id === id);
+  const t = task(id);
   const draw = () => {
     const n = entry()[id] || 0;
     $('.big', dlg).textContent = n;
-    $('.of', dlg).textContent = n >= t.max ? 'Complete' : `of ${t.max}. Tap anywhere`;
-    $('.bar i', dlg).style.width = (n / t.max * 100) + '%';
+    $('.of', dlg).textContent = n >= t.target ? 'Complete' : `of ${t.target}. Tap anywhere`;
+    $('.bar i', dlg).style.width = (n / t.target * 100) + '%';
   };
   dlg.innerHTML = `<div class="count"><div class="bar-top"><button data-c="minus">Take one back</button><button data-c="close">Done</button></div>
     <button class="tap" data-c="tap"><span id="c-title">${t.title}</span><span class="ar" lang="ar">${t.ar}</span><span class="big"></span><span class="of"></span></button>
@@ -273,9 +277,9 @@ function openCounter(id) {
     const c = ev.target.closest('[data-c]')?.dataset.c, n = entry()[id] || 0;
     if (c === 'close') return dlg.close();
     if (c === 'minus' && n > 0) change({ [id]: n - 1 });
-    if (c === 'tap' && n < t.max) {
+    if (c === 'tap' && n < t.target) {
       change({ [id]: n + 1 });
-      navigator.vibrate?.(n + 1 === t.max ? 200 : 12);
+      navigator.vibrate?.(n + 1 === t.target ? 200 : 12);
     }
     draw();
   };
@@ -285,11 +289,11 @@ function openCounter(id) {
 }
 
 function toggle(id) {
-  const t = TASKS.find(x => x.id === id), e = entry(), done = isDone(t, e), key = dateOf() + id;
+  const t = task(id), e = entry(), done = isDone(t, e), key = dateOf() + id;
   navigator.vibrate?.(12);
-  if (t.max || id === 'prayers') {
+  if (t.type !== 'tick') {
     if (!done) before[key] = e[id];
-    change({ [id]: done ? before[key] || (t.max ? 0 : '') : t.max || 'FDAMI' });
+    change({ [id]: done ? before[key] || (t.type === 'count' ? 0 : '') : t.type === 'count' ? t.target : 'FDAMI' });
   } else change({ [id]: !done });
 }
 
@@ -304,6 +308,114 @@ async function pay(undo) {
   } catch (e) { toast(e.code ? e.message : 'Could not save that. Check your internet.'); }
   busy = false;
   render();
+}
+
+// ---------- admin ----------
+
+function closeAdmin() {
+  A = null;
+  scrollTo(0, 0);
+  if (me) { render(); refresh(); } else loginScreen();
+}
+
+async function adminLogin() {
+  A = {};
+  app.innerHTML = splash();
+  let info;
+  try { info = await api({ action: 'who' }); } catch { A = null; toast('Could not reach the sheet. Check your internet.'); return me ? render() : loginScreen(); }
+  const isNew = !info.admin.hasPin;
+  const blocked = isNew && me?.name !== info.owner;
+  app.innerHTML = `<form class="blue login"><h1>Admin</h1>
+    <p>${blocked ? `${info.owner} needs to set this up first: sign in as ${info.owner}, tap the person icon, then Admin.`
+      : isNew ? 'Choose an admin PIN. Make it different from your own PIN.' : 'Enter the admin PIN to change the tasks.'}</p>
+    ${blocked ? '' : `<label for="pin">${isNew ? 'New admin PIN (6 to 8 digits)' : 'Admin PIN'}</label>
+    <input id="pin" type="password" inputmode="numeric" pattern="[0-9]{6,8}" maxlength="8" autocomplete="off" required>
+    <p class="err" role="alert"></p>
+    <button class="btn light">${isNew ? 'Set PIN and open' : 'Open'}</button>`}
+    <button type="button" class="plain" data-act="admin-close">Go back</button></form>`;
+  if (blocked) return;
+  $('#pin').focus();
+  $('form').onsubmit = async ev => {
+    ev.preventDefault();
+    const btn = $('.btn', ev.target);
+    btn.disabled = true; $('.err').textContent = '';
+    try {
+      const data = await api({ action: 'login', name: 'Admin', pin: $('#pin').value, ownerToken: isNew ? me.token : undefined });
+      if (!A) return;
+      A = data; adminScreen(); scrollTo(0, 0);
+    } catch (e) {
+      if (!A) return;
+      $('.err').textContent = e.code ? e.message : 'Could not reach the sheet. Check your internet.';
+      btn.disabled = false;
+    }
+  };
+}
+
+const HOW = { tick: 'Tick when done', count: 'Counter', prayers: 'Five prayer buttons' };
+
+function adminScreen() {
+  const when = A.from === A.today ? 'Changes show at once, as the challenge has not started.'
+    : `Changes start tomorrow, ${fmt(A.from, { day: 'numeric', month: 'long' })}. Today stays the same.`;
+  const last = A.tasks.length - 1;
+  app.innerHTML = `<header class="top small"><div class="bar-top"><h1>Tasks</h1><button class="link" data-act="admin-close">Close</button></div><p>${when}</p></header>
+  <ul class="tasks">${A.tasks.map((t, i) => `<li><div class="task edit">
+    <button class="what" data-edit="${i}"><b>${esc(t.title)}</b><span class="sub">${t.type === 'count' ? `Counter, ${t.target} times` : HOW[t.type]}</span></button>
+    <button class="move" data-move="${i}>${i - 1}" ${i ? '' : 'disabled'} aria-label="Move ${esc(t.title)} up">${svg('<path d="M6 15l6-6 6 6"/>')}</button>
+    <button class="move" data-move="${i}>${i + 1}" ${i < last ? '' : 'disabled'} aria-label="Move ${esc(t.title)} down">${svg('<path d="M6 9l6 6 6-6"/>')}</button>
+  </div></li>`).join('')}</ul>
+  <div class="page"><button class="btn quiet" data-act="add" ${last >= 14 ? 'disabled' : ''}>Add a task</button></div>
+  <div class="nav savebar"><button class="btn" data-act="admin-save" ${A.changed ? '' : 'disabled'}>${A.changed ? 'Save changes' : 'No changes to save'}</button></div>`;
+}
+
+function editTask(i) {
+  const isNew = i === A.tasks.length, t = A.tasks[i] || { title: '', ar: '', note: '', link: '', type: 'tick', target: 100 };
+  const fresh = !t.id;                 // how a saved task is done stays fixed, so past days keep their meaning
+  const types = Object.keys(HOW).filter(k => k !== 'prayers' || t.type === 'prayers' || !A.tasks.some(x => x.type === 'prayers'));
+  A.editing = i;
+  sheet.innerHTML = `<div class="grab"></div><h2>${isNew ? 'New task' : 'Edit task'}</h2><form class="fields">
+    <label>Name<input name="title" maxlength="60" required value="${esc(t.title)}"></label>
+    ${fresh ? `<fieldset><legend>How is it done?</legend>${types.map(k => `<label class="pick"><input type="radio" name="type" value="${k}" ${t.type === k ? 'checked' : ''}><span>${HOW[k]}</span></label>`).join('')}</fieldset>` : ''}
+    <label class="target">How many times?<input name="target" type="number" inputmode="numeric" min="1" max="10000" value="${t.target}"></label>
+    <label>Arabic (optional)<input name="ar" class="ar" dir="rtl" maxlength="200" value="${esc(t.ar)}"></label>
+    <label>Note (optional)<input name="note" maxlength="80" value="${esc(t.note)}"></label>
+    <label>Link (optional)<input name="link" type="url" pattern="https://.*" title="Start with https://" placeholder="https://" maxlength="300" value="${esc(t.link)}"></label>
+    <button class="btn">${isNew ? 'Add task' : 'Done'}</button></form>
+    ${isNew || A.tasks.length < 2 ? '' : '<button class="btn quiet danger" data-s="remove">Remove this task</button>'}
+    <button class="btn quiet" data-s="close">Cancel</button>`;
+  const f = $('form', sheet), type = () => fresh ? f.elements.type.value : t.type;
+  const sync = () => { const c = type() === 'count'; $('.target', f).hidden = !c; f.elements.target.disabled = !c; };
+  f.onchange = sync; sync();
+  f.onsubmit = ev => {
+    ev.preventDefault();
+    const v = k => f.elements[k].value.trim();
+    if (!v('title')) { f.elements.title.value = ''; return f.reportValidity(); }
+    A.tasks[i] = { ...t, title: v('title'), ar: v('ar'), note: v('note'), link: v('link'), type: type(), target: type() === 'count' ? +v('target') : 1 };
+    A.changed = true;
+    sheet.close(); adminScreen();
+  };
+  sheet.showModal();
+}
+
+function askDiscard() {
+  sheet.innerHTML = `<div class="grab"></div><h2>Leave without saving?</h2><p class="soft">Your task changes will be lost.</p>
+    <button class="btn" data-s="close">Keep editing</button><button class="btn quiet danger" data-s="discard">Discard changes</button>`;
+  sheet.showModal();
+}
+
+async function saveTasks(btn) {
+  btn.disabled = true; btn.textContent = 'Saving…';
+  const { token } = A;
+  try {
+    const data = await api({ action: 'saveTasks', name: 'Admin', token, tasks: A.tasks });
+    if (!A) return;
+    A = { ...data, token };
+    toast(A.from === A.today ? 'Saved. The new list is live.' : 'Saved. The new list starts tomorrow.');
+    adminScreen();
+  } catch (e) {
+    if (!A) return;
+    toast(e.code ? e.message : 'Could not save that. Check your internet.');
+    adminScreen();
+  }
 }
 
 let toastTimer;
@@ -326,7 +438,17 @@ app.addEventListener('click', ev => {
     change({ prayers: has.includes(d.prayer) ? has.replace(d.prayer, '') : has + d.prayer });
   }
   if (d.check) toggle(d.check);
-  if (d.row) TASKS.find(t => t.id === d.row).max ? openCounter(d.row) : d.row !== 'prayers' && toggle(d.row);
+  if (d.row) ({ count: openCounter, tick: toggle })[task(d.row).type]?.(d.row);
+  if (d.act === 'admin') adminLogin();
+  if (d.act === 'admin-close') A.changed ? askDiscard() : closeAdmin();
+  if (d.act === 'admin-save') saveTasks(b);
+  if (d.act === 'add') editTask(A.tasks.length);
+  if (d.edit) editTask(+d.edit);
+  if (d.move) {
+    const [i, to] = d.move.split('>').map(Number);
+    [A.tasks[i], A.tasks[to]] = [A.tasks[to], A.tasks[i]];
+    A.changed = true; adminScreen();
+  }
   if (d.act === 'account') openAccount();
   if (d.act === 'pay') pay(false);
   if (d.act === 'undo') pay(true);
