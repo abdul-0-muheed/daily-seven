@@ -64,7 +64,8 @@ h2 { font-size: 1.0625rem; font-weight: 600; }
 .mini { height: 4px; background: var(--line); }
 .mini i { display: block; height: 100%; background: var(--gold); }
 .prayers { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 0 12px 14px; }
-.prayers button { min-height: 48px; padding: 0; border-radius: 14px; background: var(--tint); font-size: .8125rem; }
+.prayers button { min-height: 56px; padding: 0; border-radius: 14px; background: var(--tint); font-size: .8125rem; }
+.prayers small { display: block; font-size: .6875rem; line-height: 1.35; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .prayers button[aria-pressed=true] { background: var(--blue); color: var(--on-blue); }
 
 /* friends and sadaqah */

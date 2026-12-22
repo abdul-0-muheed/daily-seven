@@ -1,6 +1,6 @@
 // Always tries the network first, so updates show up at once; the saved copy is only for opening offline.
 const CACHE = 'daily-seven';
-const SHELL = ['./', 'style.css?v=3', 'app.js?v=3', 'config.js', 'icon.svg', 'manifest.webmanifest'];
+const SHELL = ['./', 'style.css?v=4', 'app.js?v=4', 'config.js', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', e => {
   self.skipWaiting();
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)));

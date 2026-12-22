@@ -219,6 +219,38 @@ function clean_(raw, tasks) {
   return e;
 }
 
+const PRAYERS = { F: 'Fajr', D: 'Dhuhr', A: 'Asr', M: 'Maghrib', I: 'Isha' };
+
+// "Fajr 05:42, Isha 00:20 next day" <-> { F: '05:42', I: '00:20 next day' }
+function readTimes_(cell) {
+  const times = {};
+  Object.keys(PRAYERS).forEach(k => {
+    const m = new RegExp(PRAYERS[k] + ' (\\d\\d:\\d\\d( next day)?)').exec(String(cell || ''));
+    if (m) times[k] = m[1];
+  });
+  return times;
+}
+
+// A prayer just marked arrives with its tap time in milliseconds. Others keep the time already saved.
+function times_(date, marked, sent, old) {
+  const now = Date.now();
+  const show = ms => {
+    const d = new Date(ms);
+    const day = Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+    const time = Utilities.formatDate(d, TZ, 'HH:mm');
+    return day === date ? time : day === shift_(date, 1) ? time + ' next day' : '';
+  };
+  const times = {};
+  marked.split('').forEach(k => {
+    const ms = sent && sent[k];
+    let t = typeof ms === 'number' && ms <= now + 120000 ? show(ms) : '';
+    if (!t && old && old.prayers.indexOf(k) >= 0) t = old.prayerTimes[k] || '';
+    else if (!t) t = show(now);
+    if (t) times[k] = t;
+  });
+  return times;
+}
+
 function count_(e, tasks) {
   return tasks.filter(t => t.type === 'count' ? e[t.id] >= t.target
     : t.type === 'prayers' ? e[t.id].length === 5 : e[t.id]).length;
@@ -244,6 +276,7 @@ function log_(versions) {
     tasks.forEach(t => { raw[t.id] = t.id in cols ? r[cols[t.id]] : ''; });
     const entry = clean_(raw, tasks);
     const n = count_(entry, tasks);
+    if ('prayers' in entry) entry.prayerTimes = readTimes_(r[cols.prayerTimes]);
     return { row: i + 2, date: date, name: r[1], entry: entry, count: n, full: n === tasks.length, cells: r };
   });
 }
@@ -262,7 +295,8 @@ function save_(name, date, raw) {
   const header = sh.getDataRange().getValues()[0];
   const cols = cols_(header);
   let width = Math.max(header.length, 12);
-  tasks.forEach(t => {
+  const extra = 'prayers' in e ? [{ id: 'prayerTimes', title: 'Prayer times' }] : [];
+  tasks.concat(extra).forEach(t => {
     if (t.id in cols) return;
     cols[t.id] = width++;
     if (width > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), 1);
@@ -275,6 +309,10 @@ function save_(name, date, raw) {
   row[0] = date;
   row[1] = name;
   tasks.forEach(t => { row[cols[t.id]] = t.type === 'tick' ? (e[t.id] ? 'Yes' : 'No') : e[t.id]; });
+  if (extra.length) {
+    const times = times_(date, e.prayers, raw.prayerTimes, old && old.entry);
+    row[cols.prayerTimes] = Object.keys(times).map(k => PRAYERS[k] + ' ' + times[k]).join(', ');
+  }
   row[9] = n;
   row[10] = n === tasks.length ? 'Complete' : 'Incomplete';
   row[11] = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss');

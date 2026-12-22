@@ -121,6 +121,23 @@ function ring(n, of, size) {
     `<circle cx="50" cy="50" r="${r}" class="${i < n ? 'on' : ''}" stroke-dasharray="${dash} 999" transform="rotate(${-90 + i * turn + 7.5} 50 50)"/>`).join('')}</svg><b>${n}</b></span>`;
 }
 
+// when a prayer was marked: a tap time not saved yet, or "05:42" / "00:20 next day" from the sheet
+function prayerTime(e, k) {
+  const t = (e.prayers || '').includes(k) && e.prayerTimes?.[k];
+  if (!t) return '';
+  const [time, late] = typeof t === 'number'
+    ? [new Date(t), new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) !== dateOf()]
+    : [new Date(`2000-01-01T${t.slice(0, 5)}:00+05:30`), t.length > 5];
+  const text = time.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
+  return `<small>${text}</small>${late ? '<small>next day</small>' : ''}`;
+}
+
+function setPrayers(marked) {
+  const e = entry(), times = {};
+  for (const k of marked) times[k] = (e.prayers || '').includes(k) ? e.prayerTimes?.[k] : Date.now();
+  change({ prayers: marked, prayerTimes: times });
+}
+
 function taskRow(t, e) {
   const done = isDone(t, e), n = e[t.id] || 0;
   return `<li class="${done ? 'done' : ''}"><div class="task" data-row="${t.id}">
@@ -130,7 +147,7 @@ function taskRow(t, e) {
     <button class="check" role="checkbox" aria-checked="${done}" aria-label="${esc(t.title)}" data-check="${t.id}"><span>${TICK}</span></button>
   </div>${t.type === 'count' && n && !done ? `<div class="mini"><i style="width:${n / t.target * 100}%"></i></div>` : ''}
   ${t.type === 'prayers' ? `<div class="prayers">${Object.entries(PRAYERS).map(([k, p]) =>
-    `<button data-prayer="${k}" aria-pressed="${(e.prayers || '').includes(k)}">${p}</button>`).join('')}</div>` : ''}</li>`;
+    `<button data-prayer="${k}" aria-pressed="${(e.prayers || '').includes(k)}">${p}${prayerTime(e, k)}</button>`).join('')}</div>` : ''}</li>`;
 }
 
 function todayPage() {
@@ -291,9 +308,12 @@ function openCounter(id) {
 function toggle(id) {
   const t = task(id), e = entry(), done = isDone(t, e), key = dateOf() + id;
   navigator.vibrate?.(12);
-  if (t.type !== 'tick') {
+  if (t.type === 'prayers') {
+    if (!done) before[key] = { prayers: e.prayers || '', prayerTimes: e.prayerTimes };
+    done ? change(before[key] || { prayers: '', prayerTimes: {} }) : setPrayers('FDAMI');
+  } else if (t.type === 'count') {
     if (!done) before[key] = e[id];
-    change({ [id]: done ? before[key] || (t.type === 'count' ? 0 : '') : t.type === 'count' ? t.target : 'FDAMI' });
+    change({ [id]: done ? before[key] || 0 : t.target });
   } else change({ [id]: !done });
 }
 
@@ -435,7 +455,7 @@ app.addEventListener('click', ev => {
   if (d.count) openCounter(d.count);
   if (d.prayer) {
     const has = entry().prayers || '';
-    change({ prayers: has.includes(d.prayer) ? has.replace(d.prayer, '') : has + d.prayer });
+    setPrayers(has.includes(d.prayer) ? has.replace(d.prayer, '') : has + d.prayer);
   }
   if (d.check) toggle(d.check);
   if (d.row) ({ count: openCounter, tick: toggle })[task(d.row).type]?.(d.row);
